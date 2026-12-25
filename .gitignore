@@ -1,0 +1,5 @@
+node_modules/
+sesi_bot_tahfidz/
+.wwebjs_auth/
+.wwebjs_cache/
+.env
