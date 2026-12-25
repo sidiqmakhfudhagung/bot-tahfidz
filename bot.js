@@ -26,6 +26,9 @@ const SUPABASE_SESSION_ID = process.env.SUPABASE_SESSION_ID || 'bot_tahfidz';
 const USE_SUPABASE = Boolean(SUPABASE_URL && SUPABASE_KEY);
 const AUTH_MODE_LABEL = USE_SUPABASE ? 'Supabase' : 'Lokal (sesi_bot_tahfidz)';
 const LOCAL_AUTH_DIR = 'sesi_bot_tahfidz';
+const SALURAN_INVITE_CODE = process.env.SALURAN_INVITE_CODE || '0029Vatbsqp7j6g5UpMDTQ3v';
+let saluranJid = process.env.SALURAN_JID || '';
+let saluranNama = '';
 
 const app = express();
 const port = process.env.PORT || 3000;
@@ -81,7 +84,9 @@ app.get('/qr-status', (req, res) => {
         qrDataUrl,
         qrAgeSec,
         statusTerakhir,
-        authMode: AUTH_MODE_LABEL
+        authMode: AUTH_MODE_LABEL,
+        saluranJid,
+        saluranNama
     });
 });
 
@@ -145,9 +150,13 @@ app.get('/', (req, res) => {
 
                 if (data.isConnected) {
                     lastQr = '';
+                    const saluranInfo = data.saluranJid
+                        ? '<p class="meta">Saluran WA: <strong>' + (data.saluranNama || 'Terhubung') + '</strong><br><code>' + data.saluranJid + '</code></p>'
+                        : '<p class="meta">Saluran WA: belum terdeteksi</p>';
                     el.innerHTML =
                         '<h2 class="green">Alhamdulillah! Bot Aktif dan Jadwal Berjalan.</h2>' +
                         '<p class="meta">Penyimpanan Sesi: <strong>' + data.authMode + '</strong></p>' +
+                        saluranInfo +
                         '<a class="btn" href="/cek-id">Cek Daftar ID Grup &amp; Komunitas</a>';
                     return;
                 }
@@ -209,6 +218,13 @@ app.get('/cek-id', async (req, res) => {
             html += `<li><strong>${groups[id].subject}</strong> <br> ID: <code style="background:#eee; padding:2px 5px;">${id}</code></li>`;
         }
         html += '</ul>';
+        const idSaluran = await resolveSaluranJid();
+        html += '<h3 style="font-family: Arial;">Saluran WhatsApp:</h3>';
+        if (idSaluran) {
+            html += `<p style="font-family: Arial;"><strong>${saluranNama || '(tanpa nama)'}</strong><br>ID: <code style="background:#eee; padding:2px 5px;">${idSaluran}</code></p>`;
+        } else {
+            html += '<p style="font-family: Arial; color: #b45309;">Belum terdeteksi.</p>';
+        }
         res.send(html);
     } catch (error) {
         res.send('Gagal mengambil data grup: ' + error.message);
@@ -217,7 +233,7 @@ app.get('/cek-id', async (req, res) => {
 
 app.listen(port, () => console.log(`Web server menyala di port ${port} | Auth: ${AUTH_MODE_LABEL}`));
 
-// DAFTAR GRUP & STATUS YANG SUDAH MENGGUNAKAN ID ASLI
+// DAFTAR GRUP & NOMOR PRIBADI (Saluran WA ditambahkan otomatis lewat resolveSaluranJid)
 const daftarGrup = [
     '120363321025180915@g.us',        // Official Motivasi Tahfidz Qur'an
     '6285643845104-1587311543@g.us',  // Grup ID (dari web)
@@ -228,9 +244,32 @@ const daftarGrup = [
     '120363085718653344@g.us',        // Motivasi Tahfidz Quran Ikhwan
     '120363044211428304@g.us',        // Motivasi Tahfidz Qur'an Akhwat
     '120363324492590636@g.us',        // Official Motivasi Tahfidz Qur'an (2)
-    '6285169705472@s.whatsapp.net',   // Nomor Pribadi Bapak
-    'status@broadcast'                // Status WA
+    '6285169705472@s.whatsapp.net'    // Nomor Pribadi Bapak
 ];
+
+async function resolveSaluranJid() {
+    if (saluranJid && saluranJid.endsWith('@newsletter')) {
+        return saluranJid;
+    }
+    if (!sock || !isConnected || !SALURAN_INVITE_CODE) {
+        return '';
+    }
+    try {
+        const meta = await sock.newsletterMetadata('invite', SALURAN_INVITE_CODE);
+        const id = meta?.id || '';
+        if (id && id.endsWith('@newsletter')) {
+            saluranJid = id;
+            saluranNama = meta?.thread_metadata?.name?.text || meta?.name || '';
+            console.log(`[SALURAN] Terdeteksi: ${saluranNama || '(tanpa nama)'} | ID: ${saluranJid}`);
+            return saluranJid;
+        }
+        console.log('[SALURAN] Metadata saluran tidak mengembalikan ID @newsletter.');
+        return '';
+    } catch (err) {
+        console.error('[SALURAN] Gagal mengambil metadata saluran:', err.message || err);
+        return '';
+    }
+}
 
 const jeda = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -431,6 +470,7 @@ async function startBot() {
                 isConnected = true;
                 statusTerakhir = 'Terhubung ke WhatsApp.';
                 console.log('Bot Terhubung ke WhatsApp!');
+                resolveSaluranJid().catch(() => {});
                 if (!jadwalAktif) {
                     console.log('Menyiapkan alarm jadwal otomatis...');
                     mulaiJadwal();
@@ -461,26 +501,27 @@ async function tungguKoneksiSiap(maxWaitMs = 120000) {
     return isConnected && Boolean(sock);
 }
 
-// Fungsi untuk mengirim pesan yang membedakan Status dan Chat Biasa
+// Fungsi untuk mengirim pesan ke grup, nomor pribadi, dan Saluran WA (@newsletter)
 async function kirimPesanAman(target, teks) {
     try {
         if (!sock || !isConnected) {
             console.log(`[SKIP] Bot belum terhubung saat mengirim ke: ${target}`);
             return;
         }
-        if (target === 'status@broadcast') {
-            const statusJidList = ['6285169705472@s.whatsapp.net'];
-            if (sock?.user?.id) {
-                statusJidList.push(sock.user.id.split(':')[0] + '@s.whatsapp.net');
-            }
-            await sock.sendMessage('status@broadcast', { text: teks }, { statusJidList });
-        } else {
-            await sock.sendMessage(target, { text: teks });
-        }
+        await sock.sendMessage(target, { text: teks });
         console.log(`[SUKSES] Terkirim ke: ${target}`);
     } catch (err) {
         console.error(`[GAGAL] Target: ${target} | Alasan:`, err.message || err);
     }
+}
+
+async function kumpulkanTargetPengiriman() {
+    const targets = [...daftarGrup];
+    const idSaluran = await resolveSaluranJid();
+    if (idSaluran && !targets.includes(idSaluran)) {
+        targets.push(idSaluran);
+    }
+    return targets;
 }
 
 function mulaiJadwal() {
@@ -494,8 +535,9 @@ function mulaiJadwal() {
         const isiMateri = ambilMateriSatuSatu('./materi_pagi.json');
         if (!isiMateri) return console.log('Materi pagi kosong.');
         const pesanPagi = `*Bismillah, Materi Pagi Tahfidz:*\n\n${isiMateri}`;
+        const targets = await kumpulkanTargetPengiriman();
 
-        for (const target of daftarGrup) {
+        for (const target of targets) {
             await kirimPesanAman(target, pesanPagi);
             await jeda(3000);
         }
@@ -504,20 +546,21 @@ function mulaiJadwal() {
 
     // JADWAL MALAM: 19:30 WIB
     cron.schedule('30 19 * * *', async () => {
-        console.log('Menyiarkan quote malam...');
+        console.log('Menyiarkan refleksi malam...');
         const siap = await tungguKoneksiSiap();
         if (!siap) {
-            return console.log('[GAGAL] Quote malam dilewati karena WhatsApp tidak terhubung.');
+            return console.log('[GAGAL] Refleksi malam dilewati karena WhatsApp tidak terhubung.');
         }
         const isiQuote = ambilMateriSatuSatu('./quote_malam.json');
-        if (!isiQuote) return console.log('Quote malam kosong.');
-        const pesanMalam = `*Quote Malam Tahfidz:*\n\n${isiQuote}`;
+        if (!isiQuote) return console.log('Refleksi malam kosong.');
+        const pesanMalam = `*Refleksi Malam Tahfidz:*\n\n${isiQuote}`;
+        const targets = await kumpulkanTargetPengiriman();
 
-        for (const target of daftarGrup) {
+        for (const target of targets) {
             await kirimPesanAman(target, pesanMalam);
             await jeda(3000);
         }
-        console.log('Selesai kirim quote malam!');
+        console.log('Selesai kirim refleksi malam!');
     }, { timezone: "Asia/Jakarta" });
 }
 
